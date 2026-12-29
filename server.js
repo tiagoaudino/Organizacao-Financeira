@@ -1,41 +1,51 @@
 const express = require('express');
+const pool = require('./database');
 const app = express();
 
+
 app.use(express.json());
+app.use(express.static(__dirname + '/public'));
 
 const PORT = 3000;
 
-app.get('/', (req, res) => {
-    res.send('API de controle financeiro funcionando!');
-});
+pool.query('SELECT NOW()')
+    .then(resultado => {
+        console.log('Banco de dados conectado!');
+        console.log(resultado.rows);
+    })
+    .catch(erro => {
+        console.error('Erro ao conectar ao banco:', erro);
+    });
 
-const transacoes = [];
-let proximoId = 1;
+app.get('/transacoes', async (req, res) => {
+    try {
+        const resultado = await pool.query('SELECT * FROM transacoes');
+        res.json(resultado.rows);
+    } catch (erro) {
+        res.status(500).json({
+            mensagem: "Erro ao buscar transações"
+        });
+    }
+});
 
 app.get('/transacoes', (req, res) => {
     res.json(transacoes);
 });
 
-app.post('/transacoes', (req, res) => {
+function validarTransacao(dados) {
 
-    if (!req.body.descricao) {
-        return res.status(400).json({
-            mensagem: "A descrição é obrigatória"
-        });
+    if (!dados.descricao) {
+        return "A descrição é obrigatória";
     }
 
-    if (!Number.isFinite(req.body.valor) || req.body.valor <= 0) {
-        return res.status(400).json({
-            mensagem: "O valor deve ser um número maior que zero"
-        });
+    if (!Number.isFinite(dados.valor) || dados.valor <= 0) {
+        return "O valor deve ser um número maior que zero";
     }
 
     const tiposValidos = ["receita", "despesa"];
 
-    if (!tiposValidos.includes(req.body.tipo)) {
-        return res.status(400).json({
-            mensagem: "O tipo deve ser receita ou despesa"
-        });
+    if (!tiposValidos.includes(dados.tipo)) {
+        return "O tipo deve ser receita ou despesa";
     }
 
     const categoriasValidas = [
@@ -49,82 +59,148 @@ app.post('/transacoes', (req, res) => {
         "outros"
     ];
 
-    if (!categoriasValidas.includes(req.body.categoria)) {
+    if (!categoriasValidas.includes(dados.categoria)) {
+        return "Categoria inválida";
+    }
+
+    const data = new Date(dados.data);
+
+    if (typeof dados.data !== "string" || Number.isNaN(data.getTime())) {
+        return "Data inválida";
+    }
+
+    return null;
+}
+
+app.post('/transacoes', async (req, res) => {
+
+    const erro = validarTransacao(req.body);
+
+    if (erro !== null) {
         return res.status(400).json({
-            mensagem: "Categoria inválida"
+            mensagem: erro
         });
     }
 
-    const data = new Date(req.body.data);
+    try {
+        const resultado = await pool.query(
+            `INSERT INTO transacoes
+            (descricao, valor, tipo, categoria, data)
+            VALUES ($1, $2, $3, $4, $5)
+            RETURNING *`,
+            [
+                req.body.descricao,
+                req.body.valor,
+                req.body.tipo,
+                req.body.categoria,
+                req.body.data
+            ]
+        );
 
-    if (typeof req.body.data !== "string" || Number.isNaN(data.getTime())) {
+        res.status(201).json(resultado.rows[0]);
+
+    } catch (erro) {
+        res.status(500).json({
+            mensagem: "Erro ao cadastrar transação"
+        });
+    }
+});
+
+app.get('/transacoes/:id', async (req, res) => {
+    const id = Number(req.params.id);
+
+    try {
+        const resultado = await pool.query(
+            'SELECT * FROM transacoes WHERE id = $1',
+            [id]
+        );
+
+        if (resultado.rows.length === 0) {
+            return res.status(404).json({
+                mensagem: "Transação não encontrada"
+            });
+        }
+
+        res.json(resultado.rows[0]);
+
+    } catch (erro) {
+        res.status(500).json({
+            mensagem: "Erro ao buscar transação"
+        });
+    }
+});
+
+app.delete('/transacoes/:id', async (req, res) => {
+
+    const id = Number(req.params.id);
+
+    try {
+        const resultado = await pool.query(
+            'DELETE FROM transacoes WHERE id = $1',
+            [id]
+        );
+
+        if (resultado.rowCount === 0) {
+            return res.status(404).json({
+                mensagem: "Transação não encontrada"
+            });
+        }
+
+        res.status(200).json({
+            mensagem: "Transação excluída com sucesso!"
+        });
+
+    } catch (erro) {
+        res.status(500).json({
+            mensagem: "Erro ao excluir transação"
+        });
+    }
+});
+
+app.put('/transacoes/:id', async (req, res) => {
+
+    const id = Number(req.params.id);
+    const erro = validarTransacao(req.body);
+
+    if (erro !== null) {
         return res.status(400).json({
-            mensagem: "Data inválida"
+            mensagem: erro
         });
     }
 
-    const transacao = {
-        id: proximoId,
-        descricao: req.body.descricao,
-        valor: req.body.valor,
-        tipo: req.body.tipo,
-        categoria: req.body.categoria,
-        data: req.body.data
-    };
+    try {
+        const resultado = await pool.query(
+            `UPDATE transacoes
+            SET descricao = $1,
+                valor = $2,
+                tipo = $3,
+                categoria = $4,
+                data = $5
+            WHERE id = $6
+            RETURNING *`,
+            [
+                req.body.descricao,
+                req.body.valor,
+                req.body.tipo,
+                req.body.categoria,
+                req.body.data,
+                id
+            ]
+        );
 
-    transacoes.push(transacao);
-    proximoId++;
+        if (resultado.rowCount === 0) {
+            return res.status(404).json({
+                mensagem: "Transação não encontrada"
+            });
+        }
 
-    res.status(201).json(transacao);
-});
+        res.status(200).json(resultado.rows[0]);
 
-app.get('/transacoes/:id', (req, res) => {
-    const id = Number(req.params.id);
-    const resultado = transacoes.find(transacao => transacao.id === id);
-
-    if (resultado === undefined) {
-        return res.status(404).json({
-            mensagem: "Transação não encontrada"
+    } catch (erro) {
+        res.status(500).json({
+            mensagem: "Erro ao atualizar transação"
         });
     }
-
-    res.json(resultado);
-});
-
-app.delete('/transacoes/:id', (req, res) => {
-    const id = Number(req.params.id);
-    const indice = transacoes.findIndex(transacao => transacao.id === id);
-
-    if (indice === -1) {
-        return res.status(404).json({
-            mensagem: "Transação não encontrada"
-        });
-    }
-
-    transacoes.splice(indice, 1);
-
-    return res.status(200).json({
-        mensagem: "Transação excluída com sucesso!"
-    });
-});
-
-app.put('/transacoes/:id', (req, res) => {
-    const id = Number(req.params.id);
-    const resultado = transacoes.find(transacao => transacao.id === id);
-
-    if (resultado === undefined) {
-        return res.status(404).json({
-            mensagem: "Transação não encontrada"
-        });
-    }
-
-    resultado.descricao = req.body.descricao;
-    resultado.valor = req.body.valor;
-    resultado.tipo = req.body.tipo;
-    resultado.categoria = req.body.categoria;
-    resultado.data = req.body.data;
-
-    return res.status(200).json(resultado);
 });
 
 app.listen(PORT, () => {
